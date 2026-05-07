@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Email Intelligence Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+</head>
+<body class="bg-gray-50 font-sans">
+
+    <div class="flex h-screen">
+        <div class="w-64 bg-indigo-900 text-white flex flex-col">
+            <div class="p-6 text-2xl font-bold border-b border-indigo-800">
+                <i class="fas fa-robot mr-2"></i>MailAI
+            </div>
+            <nav class="flex-1 p-4 space-y-2">
+                <p class="text-xs text-indigo-300 uppercase font-semibold mb-2">Filters</p>
+                <a href="?filter_type=all" class="flex items-center p-2 rounded hover:bg-indigo-800 transition {% if current_filter == 'all' %}bg-indigo-800{% endif %}">
+                    <i class="fas fa-inbox w-6"></i> All Mail
+                </a>
+                <a href="?filter_type=unseen" class="flex items-center p-2 rounded hover:bg-indigo-800 transition {% if current_filter == 'unseen' %}bg-indigo-800{% endif %}">
+                    <i class="fas fa-envelope-open w-6"></i> Unread
+                </a>
+                <a href="?filter_type=spam" class="flex items-center p-2 rounded hover:bg-indigo-800 transition {% if current_filter == 'spam' %}bg-indigo-800{% endif %}">
+                    <i class="fas fa-user-shield w-6"></i> AI Spam
+                </a>
+                <a href="?filter_type=placement" class="flex items-center p-2 rounded hover:bg-indigo-800 transition {% if current_filter == 'placement' %}bg-indigo-800{% endif %}">
+                    <i class="fas fa-graduation-cap w-6"></i> Placements
+                </a>
+            </nav>
+
+            <div class="p-4 border-t border-indigo-800">
+                <p class="text-sm opacity-70">Logged in as:</p>
+                <p class="text-xs font-mono truncate">{{ request.session.email }}</p>
+                <a href="{% url 'login' %}" class="block mt-4 text-sm text-red-300 hover:text-red-100">Logout</a>
+            </div>
+        </div>
+
+        <div class="flex-1 flex flex-col overflow-hidden">
+            <header class="bg-white shadow-sm p-4 flex justify-between items-center">
+                <h2 class="text-xl font-semibold text-gray-800">
+                    {{ current_filter|title }} Inbox
+                </h2>
+                <div class="space-x-4">
+                    <a href="{% url 'sync_emails' %}" onclick="this.innerHTML='<i class=\'fas fa-spinner fa-spin mr-2\'></i>Syncing...'; this.classList.add('opacity-50')" class="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition">
+                        <i class="fas fa-sync-alt mr-2"></i>Sync Now
+                    </a>
+                </div>
+            </header>
+
+            <main class="flex-1 overflow-y-auto p-6">
+                <div class="space-y-4">
+                    {% for email in emails %}
+                    <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100 hover:border-indigo-300 transition-all flex justify-between items-center">
+                        <div class="flex-1">
+                            <div class="flex items-center space-x-2 mb-1">
+                                <span class="text-[10px] font-black px-2 py-0.5 rounded uppercase tracking-wider
+                                    {% if 'Spam' in email.category %} bg-red-100 text-red-600 
+                                    {% elif 'Placement' in email.category %} bg-green-100 text-green-600 
+                                    {% elif 'Bill' in email.category %} bg-blue-100 text-blue-600
+                                    {% else %} bg-gray-100 text-gray-600 {% endif %}">
+                                    {{ email.category }}
+                                </span>
+                                <span class="text-sm font-medium text-gray-500">{{ email.sender }}</span>
+                            </div>
+                            <h4 class="text-lg font-bold text-gray-900">{{ email.subject }}</h4>
+                            <p class="text-sm text-gray-600 mt-1 truncate">{{ email.body|truncatechars:150 }}</p>
+                        </div>
+                        <div class="text-right text-xs text-gray-400 ml-4">
+                            {{ email.received_at|date:"M d, H:i" }}
+                        </div>
+                    </div>
+                    {% empty %}
+                    <div class="text-center py-20">
+                        <i class="fas fa-inbox text-6xl text-gray-200 mb-4"></i>
+                        <p class="text-gray-500">No emails found for this filter. Click "Sync Now" to refresh.</p>
+                    </div>
+                    {% endfor %}
+                </div>
+            </main>
+        </div>
+    </div>
+
+</body>
+</html>
