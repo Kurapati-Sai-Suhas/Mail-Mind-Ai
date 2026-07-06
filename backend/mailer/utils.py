@@ -1,21 +1,33 @@
-import google.generativeai as genai
+import os
+import requests
 
 # 1. The AI Function
 def ask_ai_category(subject, body):
-    # Pro-tip: Move the key to an environment variable later!
-    genai.configure(api_key="AIzaSyB8YImGDMSXZGDq0af3RUzqGIBXWfigSMo")
-    model = genai.GenerativeModel('gemini-pro')
+    ollama_url = os.environ.get('OLLAMA_API_URL', 'http://localhost:11434/api/generate')
     
     prompt = f"Classify this email into ONE word: Spam, Placement, Bill, or Personal. \nSubject: {subject} \nBody: {body[:200]}"
     
+    payload = {
+        "model": "llava",
+        "prompt": prompt,
+        "stream": False
+    }
+    
     try:
-        response = model.generate_content(prompt)
-        return response.text.strip()
+        response = requests.post(ollama_url, json=payload, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        result = data.get("response", "").strip()
+        # Clean up output just in case the model is wordy
+        for category in ["Spam", "Placement", "Bill", "Personal"]:
+            if category.lower() in result.lower():
+                return category
+        return "Unclassified"
     except Exception as e:
         print(f"AI Error: {e}")
         return "Unclassified"
 
-# 2. The Body Extractor Function (THE ONE YOU ARE MISSING!)
+# 2. The Body Extractor Function
 def get_body_helper(msg):
     body = ""
     if msg.is_multipart():

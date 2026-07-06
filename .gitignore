@@ -56,3 +56,10 @@ Thumbs.db
 
 # IDEs
 .idea/
+# Environment Variables
+.env
+.env.*
+
+# ChromaDB
+chroma_db/
+

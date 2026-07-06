@@ -1,110 +1,130 @@
-import imaplib
-import email
 from django.shortcuts import render, redirect
+from django.http import HttpResponse, JsonResponse
 from datetime import datetime
-from email.utils import parsedate_to_datetime
-from .models import EmailRecord
-# Import your AI function if it's in a different file
-from .utils import ask_ai_category, get_body_helper
+from .models import EmailRecord, SyncHistory
+from .services import sync_emails_for_user
+from .vector_store import search_emails
+
+def dashboard_redirect(request):
+    if request.session.get('email'):
+        return redirect('dashboard')
+    return redirect('login')
 
 def login_view(request):
     if request.method == "POST":
-        email_addr = request.POST.get('email')
-        app_password = request.POST.get('password')
-
+        email_addr = request.POST.get('email', '').strip()
+        # Remove spaces in case they copy-pasted the 16-char password with spaces
+        app_password = request.POST.get('password', '').replace(' ', '').strip()
+        
+        import imaplib
         try:
-            # Step 1: Validation Handshake
-            # We try to login to Gmail once to see if the credentials are valid
-            mail = imaplib.IMAP4_SSL("imap.gmail.com")
+            mail = imaplib.IMAP4_SSL('imap.gmail.com')
             mail.login(email_addr, app_password)
             mail.logout()
-
-            # Step 2: Session Storage
-            # If successful, save to session so other views can use them
+            
             request.session['email'] = email_addr
-            request.session['password'] = app_password
-            return redirect('dashboard') # Send to your display_emails view
-
-        except imaplib.IMAP4.error:
-            return render(request, 'mailer/login.html', {
-                'error': 'Invalid Gmail or App Password. Ensure IMAP is enabled!'
-            })
+            request.session['app_password'] = app_password
+            return redirect('dashboard')
+        except Exception as e:
+            print(f"Login failed for {email_addr}. Reason: {e}")
+            return render(request, 'mailer/login.html', {"error": f"Login failed: {e}"})
+            
     return render(request, 'mailer/login.html')
-
 
 def sync_emails(request):
     user_email = request.session.get('email')
-    password = request.session.get("password")
-
-    if not user_email or not password:
+    app_password = request.session.get('app_password')
+    
+    if not user_email or not app_password:
         return redirect('login')
+        
+    sync_emails_for_user(user_email, app_password)
+    return redirect('dashboard')
 
-    try:
-        # Connect to Gmail
-        mail = imaplib.IMAP4_SSL("imap.gmail.com")
-        mail.login(user_email, password)
-        mail.select("inbox")
-
-        # Get the IDs
-        _, search_data = mail.search(None, 'ALL')
-        mail_ids = search_data[0].split() # We turn the string of IDs into a list
-
-        # Loop through the last 10 emails (indented correctly now)
-        for i in mail_ids[-10:]:
-            status, data = mail.fetch(i, '(RFC822)')
-            if status != 'OK':
-                continue
-            msg = email.message_from_bytes(data[0][1])
-            # Extract content using the logic we learned
-            email_body = get_body_helper(msg) # You need to define this function below!
-            ai_label = ask_ai_category(msg['Subject'], email_body) # And this one!
-
-            # Save to Database
-            EmailRecord.objects.get_or_create(
-                message_id=f"{user_email}_{i.decode()}",
-                defaults={
-                    'user_owner': user_email,
-                    'subject': msg.get('Subject', 'No Subject'),
-                    'sender': msg.get('From', 'Unknown'),
-                    'body': email_body,
-                    'category': ai_label,
-                    'received_at': parsedate_to_datetime(msg.get('Date'))
-                }
-            )
-        mail.logout()
-        return redirect('display_emails') # Send them to the dashboard after sync
-
-    except Exception as e:
-        print(f"Error: {e}") # This helps you debug in the terminal
-        return render(request, 'login.html', {'error': 'Sync failed. Check connection/credentials.'})
-def display_emails(request):
-    # 1. Start with only the emails belonging to the logged-in user
+def display_emails(request, category=None):
     user_email = request.session.get('email')
     if not user_email:
         return redirect('login')
 
-    # Fetch emails for this user, newest first
     emails = EmailRecord.objects.filter(user_owner=user_email).order_by('-received_at')
+    
+    counts = {
+        'total': emails.count(),
+        'spam': emails.filter(category='Spam').count(),
+        'placement': emails.filter(category='Placement').count(),
+        'bill': emails.filter(category='Bill').count(),
+        'personal': emails.filter(category='Personal').count(),
+        'unclassified': emails.filter(category='Unclassified').count(),
+    }
+    
+    if category:
+        emails = emails.filter(category__iexact=category)
+        
+    latest_sync = SyncHistory.objects.filter(user_owner=user_email).order_by('-synced_at').first()
 
-    # 2. Get the filter from the URL (?filter_type=...)
-    f_type = request.GET.get('filter_type')
+    return render(request, "mailer/Dashboard.html", {
+        "emails": emails, 
+        "counts": counts,
+        "latest_sync": latest_sync
+    })
 
-    # 3. Apply Filtering Logic
-    if f_type == 'unseen':
-        # Filter based on the 'is_read' field in your Model
-        emails = emails.filter(is_read=False)
-    elif f_type == 'today':
-        # Filter by the current date
-        emails = emails.filter(received_at__date=datetime.today())
-    elif f_type == 'spam':
-    # This 'icontains' helps find 'Spam' even if it's 'AI-Spam' or 'spam'emails = emails.filter(category__icontains='Spam')
-        emails = emails.filter(category__icontains='Spam')
-    elif f_type == 'placement':
-        # Perfect for your B.Tech placement tracking!
-        emails = emails.filter(category__icontains='Placement')
+def relabel_email(request, email_id):
+    if request.method == "POST":
+        user_email = request.session.get('email')
+        if not user_email:
+            return JsonResponse({'error': 'Unauthorized'}, status=401)
+            
+        new_category = request.POST.get('category')
+        try:
+            email_record = EmailRecord.objects.get(id=email_id, user_owner=user_email)
+            email_record.category = new_category
+            email_record.prediction_source = 'manual_override'
+            email_record.save()
+            return redirect(request.META.get('HTTP_REFERER', 'dashboard'))
+        except EmailRecord.DoesNotExist:
+            return JsonResponse({'error': 'Not found'}, status=404)
+    return JsonResponse({'error': 'Method not allowed'}, status=405)
 
-    # 4. Return the data to the Dashboard Template
-    return render(request, 'mailer/dashboard.html', {
-        'emails': emails,
-        'current_filter': f_type or 'All Mail'
+def logout_view(request):
+    request.session.flush()
+    return redirect('login')
+    
+def search_emails_view(request):
+    user_email = request.session.get('email')
+    if not user_email:
+        return redirect('login')
+        
+    query = request.GET.get('q', '').strip()
+    if not query:
+        return redirect('dashboard')
+        
+    error_msg = None
+    try:
+        matched_ids = search_emails(user_email, query, top_k=10)
+    except Exception as e:
+        matched_ids = []
+        error_msg = "Search is temporarily unavailable (AI embeddings failed)."
+        
+    unsorted_emails = EmailRecord.objects.filter(message_id__in=matched_ids, user_owner=user_email)
+    emails_dict = {email.message_id: email for email in unsorted_emails}
+    emails = [emails_dict[mid] for mid in matched_ids if mid in emails_dict]
+    
+    all_emails = EmailRecord.objects.filter(user_owner=user_email)
+    counts = {
+        'total': all_emails.count(),
+        'spam': all_emails.filter(category='Spam').count(),
+        'placement': all_emails.filter(category='Placement').count(),
+        'bill': all_emails.filter(category='Bill').count(),
+        'personal': all_emails.filter(category='Personal').count(),
+        'unclassified': all_emails.filter(category='Unclassified').count(),
+    }
+    
+    latest_sync = SyncHistory.objects.filter(user_owner=user_email).order_by('-synced_at').first()
+
+    return render(request, "mailer/Dashboard.html", {
+        "emails": emails, 
+        "counts": counts,
+        "latest_sync": latest_sync,
+        "search_query": query,
+        "search_error": error_msg
     })
